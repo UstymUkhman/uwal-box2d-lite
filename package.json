@@ -1,0 +1,20 @@
+{
+  "name": "uwal-box2d-lite",
+  "description": "Box2D-Lite Engine in WebAssembly and UWAL",
+  "homepage": "https://github.com/UstymUkhman/uwal-box2d-lite#readme",
+  "version": "0.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "typescript": "~7.0.2",
+    "vite": "^8.4.3"
+  },
+  "dependencies": {
+    "uwal": "^0.5.0"
+  }
+}
