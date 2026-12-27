@@ -1,14 +1,12 @@
-import * as UWAL from "uwal";
+import * as UWAL from "uwal/core";
+import * as Utils from "uwal/utils";
 import LogoTexture from "/logo.jpg";
 import BallTexture from "/ball.png";
-// import * as UWAL from "uwal/core";
-// import * as Utils from "uwal/utils";
 import Fragment from "./Texture.wgsl?raw";
 import { FlatMaterial } from "uwal/materials";
 import { ShapeVertex, ShapeVertexInstance, ColorMap } from "uwal/shaders";
 
-// TODO: Expose this awaited instance type for both stages:
-let Renderer: InstanceType<Awaited<ReturnType<typeof UWAL.Renderer>>>;
+let Renderer: UWAL.RenderStage;
 
 try
 {
@@ -24,27 +22,44 @@ const Scene = new UWAL.Scene();
 const Camera = new UWAL.Camera2D();
 const Pipeline = new Renderer.Pipeline();
 
-const Matrix = UWAL.MathUtils.Mat3.create();
+const Matrix = Utils.MathUtils.Mat3.create();
 const Transform = new Float32Array([0, 0, 0]);
-const Translation = UWAL.MathUtils.Vec2.create();
-
-// TODO: Add optional `Device` parameter when
-// `Texture` is instantiated via `Utils.Texture`.
-const Texture = new (await UWAL.Texture(Renderer));
+const Translation = Utils.MathUtils.Vec2.create();
 let Physics: any, Ball: UWAL.Shape, Box: UWAL.Shape;
 
-const BOXES = 400, DT = 1 / 60, DEG_45 = UWAL.MathUtils.HPI / 2;
-let HALF_WIDTH: number, HALF_HEIGHT: number, SCALE: number, raf: number;
+const BOXES = 400, DEG_45 = Utils.MathUtils.HPI / 2;
+let MIN_BALL: number, raf: number, splitBoxes = false;
+let HALF_WIDTH: number, HALF_HEIGHT: number, SCALE: number;
 
+const Texture = new (await Utils.Texture(Renderer, UWAL.Device));
 const module = Pipeline.CreateShaderModule([ShapeVertexInstance, Fragment]);
-// TODO: Fix internal `clearValue` "instanceof" type check for the `Color` instance:
-Renderer.CreatePassDescriptor(Renderer.CreateColorAttachment((new UWAL.Color(0x19334c)).rgba));
+Renderer.CreatePassDescriptor(Renderer.CreateColorAttachment(new Utils.Color(0x19334c)));
 
-function CreateBall(Geometry: UWAL.ShapeGeometry, Pipeline: UWAL.RenderPipeline, resources: number[], bindings: number[])
+const DT = 1 / await new Promise<number>(resolve =>
 {
-    Physics.addCircle(1, 256, 0, 0, 0, 1);
+    const times: number[] = [];
+
+    const step = (time: number) => {
+        times.unshift(time);
+
+        if (10 < times.length)
+        {
+            const fps = time - times.pop()!;
+            resolve(Math.round(1e4 / fps));
+            cancelAnimationFrame(raf);
+        }
+
+        raf = requestAnimationFrame(step);
+    };
+
+    let raf = requestAnimationFrame(step);
+});
+
+function CreateBall(Geometry: UWAL.ShapeGeometry, Pipeline: UWAL.RenderPipeline, resources: unknown[], bindings: number[])
+{
     Scene.Add(Ball = new UWAL.Shape(Geometry));
     Ball.SetRenderPipeline(Pipeline, resources, bindings);
+    Physics.addCircle(1, 256, 0, 0, 0, 1);
     ResetBall();
 }
 
@@ -58,11 +73,11 @@ function MapBodyTransform([x, y, rotation]: Float32Array | number[])
 
 function ResetBall()
 {
-    const x = UWAL.MathUtils.Random(-4, 4);
-    const y = UWAL.MathUtils.Random(10, 25);
-    const a = UWAL.MathUtils.Random(-20, 20);
-    const r = UWAL.MathUtils.Random(Math.PI * 2);
-    const o = UWAL.MathUtils.Random(y) * Math.sign(x);
+    const x = Utils.MathUtils.Random(-4, 4);
+    const y = Utils.MathUtils.Random(10, 25);
+    const a = Utils.MathUtils.Random(-20, 20);
+    const r = Utils.MathUtils.Random(Math.PI * 2);
+    const o = Utils.MathUtils.Random(y) * Math.sign(x);
 
     Physics.setBodyX(0, x);
     Physics.setBodyY(0, 20);
@@ -83,8 +98,6 @@ async function CreateWalls()
         segments: 32
     });
 
-    // TODO: Fix "protected" `Material.Pipeline` and
-    // `GetVertexEntry` & `GetFragmentEntry` getters.
     const FlatPipeline = Material.Pipeline;
 
     await Material.AddPipeline({ vertex: { buffers: [
@@ -99,31 +112,32 @@ async function CreateWalls()
 
     const W = Renderer.CanvasSize[0] / SCALE / 2;
     const H = Renderer.CanvasSize[1] / SCALE;
+    const S = new Float32Array([0.5, H]);
     const X = W + 0.5, Y = H / -2 - 0.5;
 
-    const [rwx, rwy, rwr] = MapBodyTransform([ X, 0, 0]);
-    const [lwx, lwy, lwr] = MapBodyTransform([-X, 0, 0]);
-    const [ gx,  gy,  gr] = MapBodyTransform([ 0, Y, 0]);
-
+    MapBodyTransform([X, 0, 0]);
     const RightWall = new UWAL.Shape(Geometry);
     RightWall.TransformationOrder = "TSR";
-    RightWall.Position = [rwx, rwy];
-    RightWall.Scaling = [0.5, H];
-    RightWall.Rotation = rwr;
+    RightWall.Rotation = Transform[2];
+    RightWall.Position = Transform;
+    RightWall.Scaling = S;
 
+    MapBodyTransform([-X, 0, 0]);
     const LeftWall = new UWAL.Shape(Geometry);
     LeftWall.TransformationOrder = "TSR";
-    LeftWall.Position = [lwx, lwy];
-    LeftWall.Scaling = [0.5, H];
-    LeftWall.Rotation = lwr;
+    LeftWall.Rotation = Transform[2];
+    LeftWall.Position = Transform;
+    LeftWall.Scaling = S;
 
+    S.set([W, 0.5]);
+    MapBodyTransform([0, Y, 0]);
     const Ground = new UWAL.Shape(Geometry);
     Ground.TransformationOrder = "TSR";
-    Ground.Position = [gx, gy];
-    Ground.Scaling = [W, 0.5];
-    Ground.Rotation = gr;
+    Ground.Rotation = Transform[2];
+    Ground.Position = Transform;
+    Ground.Scaling = S;
 
-    const resources = [Camera.MatrixBuffer, Material.ColorBuffer, texture, Texture.CreateSampler()];
+    const resources = [Camera.MatrixBuffer!, Material.ColorBuffer!, texture, Texture.CreateSampler()];
     const { CAMERA_MATRIX, COLOR, COLOR_MAP, COLOR_MAP_SAMPLER } = UWAL.BINDINGS;
     const bindings = [CAMERA_MATRIX, COLOR, COLOR_MAP, COLOR_MAP_SAMPLER];
 
@@ -157,6 +171,7 @@ async function CreateBoxes()
 
     const { cells, buffer } = Pipeline.CreateUniformBuffer("cells");
     const Geometry = new UWAL.ShapeGeometry({ radius });
+    MIN_BALL = Renderer.CanvasSize[1] - SCALE - side;
     Box = new UWAL.Shape(Geometry);
 
     await Renderer.AddPipeline(Pipeline, {
@@ -175,7 +190,7 @@ async function CreateBoxes()
 
     Box.SetRenderPipeline(Pipeline, [
         Texture.CreateSampler({ filter: "nearest" }),
-        Camera.MatrixBuffer,
+        Camera.MatrixBuffer!,
         buffer, texture
     ], [
         0, UWAL.BINDINGS.CAMERA_MATRIX, 1
@@ -235,13 +250,13 @@ function ResizeCanvas()
     while (Renderer.Pipelines.length)
         Renderer.RemovePipeline(Renderer.Pipelines[0]);
 
-    CreateWalls().then(() => CreateBoxes().then(Render));
+    CreateWalls().then(() => CreateBoxes().then(Render.bind(null, void 0)));
 }
 
-function Render()
+function Render(time?: number)
 {
     Physics.step(DT);
-    const { Mat3 } = UWAL.MathUtils;
+    const { Mat3 } = Utils.MathUtils;
 
     Transform[0] = Physics.getBodyX(0);
     Transform[1] = Physics.getBodyY(0);
@@ -251,22 +266,26 @@ function Render()
     Ball.Position = Transform;
     Ball.Rotation = Transform[2];
 
-    for (let b = 4, l = BOXES + 4; b < l; b++)
+    if (splitBoxes || !time)
     {
-        Transform[0] = Physics.getBodyX(b);
-        Transform[1] = Physics.getBodyY(b);
-        Transform[2] = Physics.getBodyRotation(b);
+        for (let b = 4, l = BOXES + 4; b < l; b++)
+        {
+            Transform[0] = Physics.getBodyX(b);
+            Transform[1] = Physics.getBodyY(b);
+            Transform[2] = Physics.getBodyRotation(b);
 
-        MapBodyTransform(Transform);
-        Translation[0] = Transform[0];
-        Translation[1] = Transform[1];
+            MapBodyTransform(Transform);
+            Translation[0] = Transform[0];
+            Translation[1] = Transform[1];
 
-        Mat3.identity(Matrix);
-        Mat3.translate(Matrix, Translation, Matrix);
-        Mat3.rotate(Matrix, Transform[2] + DEG_45, Matrix);
-        Box.SetInstanceMatrix(Matrix, b - 4, false);
+            Mat3.identity(Matrix);
+            Mat3.translate(Matrix, Translation, Matrix);
+            Mat3.rotate(Matrix, Transform[2] + DEG_45, Matrix);
+            Box.SetInstanceMatrix(Matrix, b - 4, false);
+        }
     }
 
+    splitBoxes ||= MIN_BALL < Ball.Position[1];
     raf = requestAnimationFrame(Render);
     Box.UpdateInstanceBuffer();
     Renderer.Render(Scene);
@@ -284,5 +303,5 @@ WebAssembly.instantiateStreaming(fetch("./box2d_lite.wasm"))
     addEventListener("click", ResetBall, false);
     addEventListener("keydown", ResetBall, false);
     addEventListener("resize", ResizeCanvas, false);
-    CreateWalls().then(() => CreateBoxes().then(Render));
+    CreateWalls().then(() => CreateBoxes().then(Render.bind(null, void 0)));
 });
