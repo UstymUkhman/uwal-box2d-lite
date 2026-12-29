@@ -2,7 +2,7 @@
 
 > [Box2D-Lite](https://github.com/UstymUkhman/box2d-lite-wasm) Engine in [WebAssembly](https://webassembly.org/) and [UWAL](https://github.com/UstymUkhman/uwal)
 
-<!-- [![](./public/preview.jpg)](https://ustymukhman.github.io/uwal-box2d-lite/dist/) -->
+[![](./public/preview.jpg)](https://ustymukhman.github.io/uwal-box2d-lite/dist/)
 
 ## Download
 
