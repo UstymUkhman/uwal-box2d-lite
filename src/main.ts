@@ -9,7 +9,7 @@ import { ShapeVertex, ShapeVertexInstance, ColorMap } from "uwal/shaders";
 Promise.all([
     UWAL.Renderer(document.getElementById("scene") as HTMLCanvasElement, "Box2D-Lite"),
     WebAssembly.instantiateStreaming(fetch("./box2d_lite.wasm"))
-]).then(([RenderStage, { instance: { exports: Engine } }]) =>
+]).then(async ([RenderStage, { instance: { exports: Engine } }]) =>
 {
     const Scene    = new UWAL.Scene();
     const Renderer = new RenderStage();
@@ -21,12 +21,14 @@ Promise.all([
     const Matrix      = Utils.MathUtils.Mat3.create();
 
     const BOXES = 400, DEG_45 = Utils.MathUtils.HPI / 2;
+    let DT: number, MIN_BALL: number, Material: FlatMaterial;
     let HALF_WIDTH: number, HALF_HEIGHT: number, SCALE: number;
     let Physics: any = Engine, Ball: UWAL.Shape, Box: UWAL.Shape;
+    const Texture = new (await Utils.Texture(Renderer, UWAL.Device));
 
     let ballTexture: any, ballSampler: any, logoTexture: any, logoSampler: any;
     const module = Pipeline.CreateShaderModule([ShapeVertexInstance, Fragment]);
-    let DT: number, MIN_BALL: number, raf: number, resize = 0, splitBoxes = false;
+    let splitBoxes = false, cellsBuffer: any, dtt: number, raf: number, resize = 0;
 
     Renderer.CreatePassDescriptor(Renderer.CreateColorAttachment(new Utils.Color(0x19334c)));
 
@@ -46,9 +48,63 @@ Promise.all([
         return Transform;
     }
 
+    async function ResizeCanvas(): Promise<unknown>
+    {
+        clearTimeout(dtt);
+
+        if (!resize) resize--;
+        else return resize++;
+
+        Renderer.SetCanvasSize(innerWidth, innerHeight);
+        const [w, h] = Camera.Size = Renderer.CanvasSize;
+        Texture.CreateMultisampleTexture();
+
+        HALF_WIDTH  =     w * 0.5;
+        HALF_HEIGHT =     h * 0.5;
+        SCALE = HALF_HEIGHT * 0.1;
+
+        if (!Box) return resize++;
+
+        Scene.Children.forEach((Child, c) =>
+            c && (Child as UWAL.Shape).Destroy()
+        );
+
+        while (Renderer.Pipelines.length)
+            Renderer.RemovePipeline(Renderer.Pipelines[0]);
+
+        cancelAnimationFrame(raf);
+        Scene.Children.splice(1);
+        cellsBuffer.destroy();
+        splitBoxes = false;
+        !++resize && Run();
+        Physics.reset();
+    }
+
+    async function SetPhysicsDelta()
+    {
+        DT = 1 / Utils.MathUtils.Clamp(await new Promise<number>(resolve =>
+        {
+            const times: number[] = [];
+
+            const step = (time: number) => {
+                times.unshift(time);
+
+                if (30 < times.length)
+                {
+                    const fps = time - times.pop()!;
+                    resolve(Math.round(3e4 / fps));
+                    return cancelAnimationFrame(raf);
+                }
+
+                raf = requestAnimationFrame(step);
+            };
+
+            let raf = requestAnimationFrame(step);
+        }), 30, 240);
+    }
+
     async function CreateTextures()
     {
-        const Texture = new (await Utils.Texture(Renderer, UWAL.Device));
         logoSampler = Texture.CreateSampler({ filter: "nearest" });
         const options = { create: true, mipmaps: false };
         ballSampler = Texture.CreateSampler();
@@ -102,55 +158,15 @@ Promise.all([
         Renderer.Render(Scene);
     }
 
-    async function ResizeCanvas()
-    {
-        resize++;
-        Renderer.SetCanvasSize(innerWidth, innerHeight);
-        const [w, h] = Camera.Size = Renderer.CanvasSize;
-
-        HALF_WIDTH  =     w * 0.5;
-        HALF_HEIGHT =     h * 0.5;
-        SCALE = HALF_HEIGHT * 0.1;
-
-        DT = 1 / await new Promise<number>(resolve =>
-        {
-            const times: number[] = [];
-
-            const step = (time: number) => {
-                times.unshift(time);
-
-                if (10 < times.length)
-                {
-                    const fps = time - times.pop()!;
-                    resolve(Math.round(1e4 / fps));
-                    cancelAnimationFrame(raf);
-                }
-
-                raf = requestAnimationFrame(step);
-            };
-
-            let raf = requestAnimationFrame(step);
-        });
-
-        if (!Box) return resize--;
-
-        Box.Destroy();
-        Ball.Destroy();
-        Physics.reset();
-
-        splitBoxes = false;
-        Scene.Children.splice(0);
-        cancelAnimationFrame(raf);
-
-        while (Renderer.Pipelines.length)
-            Renderer.RemovePipeline(Renderer.Pipelines[0]);
-
-        !--resize && CreateWalls().then(() => CreateBoxes().then(() => Render(0)));
-    }
-
     async function CreateWalls()
     {
-        const Material = new FlatMaterial(Renderer, {
+        const W = Renderer.CanvasSize[0] / SCALE / 2;
+        const H = Renderer.CanvasSize[1] / SCALE;
+        const X = W + 0.5, Y = H / -2 - 0.5;
+
+        Material?.ColorBuffer?.destroy();
+
+        Material = new FlatMaterial(Renderer, {
             shader: [ShapeVertex, ColorMap],
             colorMap: true
         });
@@ -160,16 +176,10 @@ Promise.all([
             segments: 32
         });
 
-        const FlatPipeline = Material.Pipeline;
-
         await Material.AddPipeline({ vertex: { buffers: [
-            Geometry.GetPositionBufferLayout(FlatPipeline),
-            Geometry.GetUVBufferLayout(FlatPipeline)
+            Geometry.GetPositionBufferLayout(Material.Pipeline),
+            Geometry.GetUVBufferLayout(Material.Pipeline)
         ]}});
-
-        const W = Renderer.CanvasSize[0] / SCALE / 2;
-        const H = Renderer.CanvasSize[1] / SCALE;
-        const X = W + 0.5, Y = H / -2 - 0.5;
 
         const [rwx, rwy, rwr] = MapBodyTransform([ X, 0, 0]);
         const [lwx, lwy, lwr] = MapBodyTransform([-X, 0, 0]);
@@ -194,10 +204,10 @@ Promise.all([
         const { CAMERA_MATRIX, COLOR, COLOR_MAP, COLOR_MAP_SAMPLER } = UWAL.BINDINGS;
         const bindings = [CAMERA_MATRIX, COLOR, COLOR_MAP, COLOR_MAP_SAMPLER];
 
-        RightWall.SetRenderPipeline(FlatPipeline, resources, bindings);
-        LeftWall.SetRenderPipeline(FlatPipeline, resources, bindings);
-        Ground.SetRenderPipeline(FlatPipeline, resources, bindings);
-        CreateBall(Geometry, FlatPipeline, resources, bindings);
+        RightWall.SetRenderPipeline(Material.Pipeline, resources, bindings);
+        LeftWall.SetRenderPipeline(Material.Pipeline, resources, bindings);
+        Ground.SetRenderPipeline(Material.Pipeline, resources, bindings);
+        CreateBall(Geometry, Material.Pipeline, resources, bindings);
 
         Physics.addBox(1, H * 2, Infinity,  X, 10, 0, 0.2);
         Physics.addBox(1, H * 2, Infinity, -X, 10, 0, 0.2);
@@ -224,10 +234,9 @@ Promise.all([
 
         const { cells, buffer } = Pipeline.CreateUniformBuffer("cells");
         const Geometry = new UWAL.ShapeGeometry({ radius });
-        MIN_BALL = Renderer.CanvasSize[1] - SCALE - side;
-        Box = new UWAL.Shape(Geometry);
 
         await Renderer.AddPipeline(Pipeline, {
+            multisample: Pipeline.CreateMultisampleState(),
             fragment: Pipeline.CreateFragmentState(module),
             vertex: Pipeline.CreateVertexState(module, "vertexUV", [
                 Geometry.GetPositionBufferLayout(Pipeline, "vertexUV"),
@@ -236,13 +245,13 @@ Promise.all([
             ])
         });
 
-        Box.SetRenderPipeline(Pipeline, [
-            logoSampler,
-            Camera.MatrixBuffer!,
-            buffer, logoTexture
-        ], [
-            0, UWAL.BINDINGS.CAMERA_MATRIX, 1
-        ]);
+        MIN_BALL = Renderer.CanvasSize[1] - SCALE - side;
+        Box = new UWAL.Shape(Geometry);
+
+        Box.SetRenderPipeline(Pipeline,
+            [Camera.MatrixBuffer!, logoTexture, buffer, logoSampler],
+            [UWAL.BINDINGS.CAMERA_MATRIX, 0]
+        );
 
         Geometry.AddUVBuffer(Pipeline, new Float32Array([
             1.0, 0.0, 0.5, 0.5,
@@ -254,10 +263,11 @@ Promise.all([
 
         Scene.Add(Box);
         cells.set([size]);
+        cellsBuffer = buffer;
         Box.AddInstanceBuffer(BOXES);
-        Pipeline.WriteBuffer(buffer, cells);
 
         w = HALF_WIDTH - side / 2 + s / 2;
+        Pipeline.WriteBuffer(buffer, cells);
         const S = radius / SCALE * Math.SQRT2;
         const h = Renderer.CanvasSize[1] - s / 2;
 
@@ -293,6 +303,16 @@ Promise.all([
         Physics.setBodyVelocity(0, x - o, -y);
     }
 
+    function Run()
+    {
+        (resize = 1) && CreateWalls().then(() => CreateBoxes().then(() =>
+        {
+            if (1 < resize) return !(resize = 0) && ResizeCanvas();
+            dtt = setTimeout(SetPhysicsDelta, 500);
+            Render(resize = 0);
+        }));
+    }
+
     addEventListener("resize", ResizeCanvas, false);
     addEventListener("keydown", ResetBall, false);
     addEventListener("click", ResetBall, false);
@@ -301,13 +321,10 @@ Promise.all([
     Scene.AddMainCamera(Camera);
     Physics.init(0, -10, 10);
 
-    (async function()
-    {
-        await CreateTextures();
-        await ResizeCanvas();
-        await CreateWalls();
-        await CreateBoxes();
-              Render(0);
-    })();
+    await SetPhysicsDelta();
+    await CreateTextures();
+    await ResizeCanvas();
+
+    Run();
 })
     .catch(alert);

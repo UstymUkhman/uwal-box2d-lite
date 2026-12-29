@@ -1,6 +1,6 @@
-@group(0) @binding(0) var Sampler: sampler;
+@group(0) @binding(0) var Texture: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> cells: u32;
-@group(0) @binding(2) var Texture: texture_2d<f32>;
+@group(0) @binding(2) var Sampler: sampler;
 
 @fragment fn fragment(
     @location(1) uv: vec2f,
